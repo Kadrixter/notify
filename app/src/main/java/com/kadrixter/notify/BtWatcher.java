@@ -58,7 +58,7 @@ final class BtWatcher {
 
     /** Names of connected devices that the user selected, empty if none. */
     String selectedConnected(Context ctx) {
-        Set<String> sel = Prefs.devices(ctx);
+        Set<String> sel = Prefs.set(ctx, "devices");
         for (String a : connected()) {
             if (sel.contains(a)) {
                 try {

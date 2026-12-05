@@ -1,62 +1,72 @@
 package com.kadrixter.notify;
 
 import android.app.Notification;
+import android.app.Person;
 import android.content.Context;
-import android.media.AudioAttributes;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Parcelable;
+import android.os.PowerManager;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 
+import java.util.Calendar;
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
-/** Reads new notifications aloud while one of the selected Bluetooth devices is connected. */
-public class ReaderService extends NotificationListenerService {
+/** Reads new notifications aloud, filtered by the user's settings. */
+public class ReaderService extends NotificationListenerService
+        implements SharedPreferences.OnSharedPreferenceChangeListener {
+
     private static volatile ReaderService instance;
 
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Map<String, String> lastSpoken = new HashMap<>();
+    private final Map<String, Long> lastTime = new HashMap<>();
+    private final Map<String, String> labels = new HashMap<>();
+
     private TextToSpeech tts;
-    private boolean ttsReady;
+    private volatile boolean ttsReady;
+    private int ttsGen = 0;
     private BtWatcher bt;
     private AudioManager audio;
-    private AudioFocusRequest focus;
-    private final Map<String, String> lastSpoken = new HashMap<>();
+    private PowerManager power;
+    private AudioFocusRequest activeFocus;
     private int pending = 0;
+    private int idleTicks = 0;
+
+    private final Runnable watchdog = new Runnable() {
+        @Override public void run() {
+            synchronized (ReaderService.this) {
+                if (pending == 0) return;
+                if (tts == null || !tts.isSpeaking()) {
+                    if (++idleTicks >= 2) { release(); return; }
+                } else idleTicks = 0;
+            }
+            main.postDelayed(this, 1500);
+        }
+    };
 
     @Override
     public void onListenerConnected() {
         instance = this;
         audio = getSystemService(AudioManager.class);
-        AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build();
-        focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(attrs).build();
+        power = getSystemService(PowerManager.class);
         bt = new BtWatcher(this);
-        tts = new TextToSpeech(this, status -> {
-            if (status != TextToSpeech.SUCCESS) return;
-            int r = tts.setLanguage(new Locale("pl", "PL"));
-            if (r < 0) tts.setLanguage(Locale.getDefault());
-            tts.setAudioAttributes(attrs);
-            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                @Override public void onStart(String id) { }
-                @Override public void onDone(String id) { finished(); }
-                @Override public void onError(String id) { finished(); }
-            });
-            ttsReady = true;
-        });
+        initTts();
+        Prefs.sp(this).registerOnSharedPreferenceChangeListener(this);
     }
 
     @Override
-    public void onListenerDisconnected() {
-        shutdown();
-    }
+    public void onListenerDisconnected() { shutdown(); }
 
     @Override
     public void onDestroy() {
@@ -66,46 +76,93 @@ public class ReaderService extends NotificationListenerService {
 
     private void shutdown() {
         if (instance == this) instance = null;
+        Prefs.sp(this).unregisterOnSharedPreferenceChangeListener(this);
         if (tts != null) { tts.shutdown(); tts = null; }
         ttsReady = false;
+        release();
         if (bt != null) { bt.close(); bt = null; }
+    }
+
+    private void initTts() {
+        if (tts != null) tts.shutdown();
+        ttsReady = false;
+        final int gen = ++ttsGen;
+        String engine = Prefs.str(this, "engine");
+        TextToSpeech.OnInitListener l = status -> onTtsInit(gen, status);
+        tts = engine.isEmpty() ? new TextToSpeech(this, l) : new TextToSpeech(this, l, engine);
+    }
+
+    private void onTtsInit(int gen, int status) {
+        if (gen != ttsGen || tts == null || status != TextToSpeech.SUCCESS) return;
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override public void onStart(String id) { }
+            @Override public void onDone(String id) { finished(); }
+            @Override public void onError(String id) { finished(); }
+            @Override public void onStop(String id, boolean interrupted) { finished(); }
+        });
+        Speech.apply(this, tts);
+        ttsReady = true;
+    }
+
+    @Override
+    public void onSharedPreferenceChanged(SharedPreferences sp, String key) {
+        if ("engine".equals(key)) initTts();
+        else if (ttsReady && ("voice".equals(key) || "rate".equals(key) || "pitch".equals(key))) {
+            Speech.apply(this, tts);
+        }
     }
 
     static ReaderService get() { return instance; }
 
-    /** Name of the selected device that is connected right now, or "" (null if service is off). */
+    boolean isReady() { return ttsReady; }
+
+    /** Name of the selected device connected right now, "" if none, null if the service is off. */
     static String activeDevice(Context ctx) {
         ReaderService s = instance;
         if (s == null || s.bt == null) return null;
         return s.bt.selectedConnected(ctx);
     }
 
-    /** Re-opens Bluetooth proxies after the permission has been granted. */
     void refreshBluetooth() {
         if (bt != null) bt.close();
         bt = new BtWatcher(this);
     }
 
+    // ---------------------------------------------------------------- notifications
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
-        if (!Prefs.enabled(this) || !ttsReady || bt == null) return;
-        if (sbn.getPackageName().equals(getPackageName())) return;
-        if (bt.selectedConnected(this).isEmpty()) return;
+        String pkg = sbn.getPackageName();
+        if (pkg.equals(getPackageName()) || !Prefs.bool(this, "enabled")) return;
 
         Notification n = sbn.getNotification();
         if ((n.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_GROUP_SUMMARY
                 | Notification.FLAG_FOREGROUND_SERVICE)) != 0) return;
         String cat = n.category;
         if (Notification.CATEGORY_PROGRESS.equals(cat) || Notification.CATEGORY_SERVICE.equals(cat)
-                || Notification.CATEGORY_TRANSPORT.equals(cat) || Notification.CATEGORY_SYSTEM.equals(cat)) return;
+                || Notification.CATEGORY_TRANSPORT.equals(cat) || Notification.CATEGORY_SYSTEM.equals(cat)
+                || Notification.CATEGORY_CALL.equals(cat)) return;
 
-        String text = extract(n.extras);
-        if (text == null || text.isEmpty()) return;
+        Msg m = extract(n.extras);
+        if (m == null) return;
         String key = sbn.getKey();
-        if (text.equals(lastSpoken.get(key))) return;
-        lastSpoken.put(key, text);
-        if (lastSpoken.size() > 200) lastSpoken.clear();
-        speak(text);
+        String raw = m.sender + "|" + m.body;
+        if (raw.equals(lastSpoken.get(key))) return;
+        if (lastSpoken.size() > 300) lastSpoken.clear();
+        lastSpoken.put(key, raw);
+
+        String label = appLabel(pkg);
+        String shown = (m.sender != null ? m.sender + ": " : "") + m.body;
+        String reason = skipReason(pkg, key);
+        if (reason != null) {
+            History.add(label, shown, reason);
+            return;
+        }
+        String spoken = compose(label, m);
+        if (spoken.trim().isEmpty()) return;
+        lastTime.put(key, System.currentTimeMillis());
+        speak(spoken);
+        History.add(label, shown, null);
     }
 
     @Override
@@ -113,8 +170,59 @@ public class ReaderService extends NotificationListenerService {
         lastSpoken.remove(sbn.getKey());
     }
 
-    /** "Sender: message" — uses MessagingStyle (Discord, Messenger, WhatsApp…) when available. */
-    private String extract(Bundle ex) {
+    private String skipReason(String pkg, String key) {
+        String mode = Prefs.str(this, "appMode");
+        if ("white".equals(mode) && !Prefs.set(this, "white").contains(pkg)) return "aplikacja spoza białej listy";
+        if ("black".equals(mode) && Prefs.set(this, "black").contains(pkg)) return "aplikacja na czarnej liście";
+
+        if (Prefs.bool(this, "requireDevice") && (bt == null || bt.selectedConnected(this).isEmpty())) {
+            return "wybrane słuchawki niepołączone";
+        }
+
+        Ranking r = new Ranking();
+        RankingMap map = getCurrentRanking();
+        boolean ranked = map != null && map.getRanking(key, r);
+        if (Prefs.bool(this, "skipSilent") && ranked
+                && r.getImportance() < android.app.NotificationManager.IMPORTANCE_DEFAULT) {
+            return "ciche powiadomienie";
+        }
+        if (Prefs.bool(this, "respectDnd") && ranked
+                && getCurrentInterruptionFilter() > INTERRUPTION_FILTER_ALL && !r.matchesInterruptionFilter()) {
+            return "tryb Nie przeszkadzać";
+        }
+        if (Prefs.bool(this, "skipCall") && audio != null) {
+            int mode2 = audio.getMode();
+            if (mode2 == AudioManager.MODE_IN_CALL || mode2 == AudioManager.MODE_IN_COMMUNICATION
+                    || mode2 == AudioManager.MODE_RINGTONE) return "trwa rozmowa";
+        }
+        if (Prefs.bool(this, "skipScreenOn") && power != null && power.isInteractive()) return "ekran włączony";
+        if (Prefs.bool(this, "quiet") && inQuietHours()) return "godziny ciszy";
+        int cooldown = Prefs.integer(this, "cooldown");
+        Long last = lastTime.get(key);
+        if (cooldown > 0 && last != null && System.currentTimeMillis() - last < cooldown * 1000L) {
+            return "przerwa dla tej rozmowy";
+        }
+        if (!ttsReady) return "syntezator mowy niegotowy";
+        return null;
+    }
+
+    private boolean inQuietHours() {
+        Calendar c = Calendar.getInstance();
+        int now = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE);
+        int from = Prefs.integer(this, "quietFrom"), to = Prefs.integer(this, "quietTo");
+        return from <= to ? (now >= from && now < to) : (now >= from || now < to);
+    }
+
+    // ---------------------------------------------------------------- text
+
+    private static final class Msg {
+        String sender, convo, body;
+        boolean messaging;
+    }
+
+    /** Uses MessagingStyle (Discord, Messenger, WhatsApp…) when present, title + text otherwise. */
+    private static Msg extract(Bundle ex) {
+        Msg m = new Msg();
         CharSequence title = ex.getCharSequence(Notification.EXTRA_TITLE);
         CharSequence convo = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE);
         Parcelable[] msgs = ex.getParcelableArray(Notification.EXTRA_MESSAGES);
@@ -124,30 +232,117 @@ public class ReaderService extends NotificationListenerService {
             CharSequence sender = last.getCharSequence("sender");
             if (sender == null) {
                 Parcelable p = last.getParcelable("sender_person");
-                if (p instanceof android.app.Person) sender = ((android.app.Person) p).getName();
+                if (p instanceof Person) sender = ((Person) p).getName();
             }
             if (body != null) {
-                if (sender == null) return null; // own message
-                String who = sender.toString();
-                if (convo != null && !convo.toString().equals(who)) who += " na " + convo;
-                return who + ": " + body;
+                if (sender == null) return null; // our own message
+                m.messaging = true;
+                m.sender = sender.toString();
+                if (convo != null && !convo.toString().equals(m.sender)) m.convo = convo.toString();
+                m.body = body.toString();
+                return m;
             }
         }
         CharSequence body = ex.getCharSequence(Notification.EXTRA_BIG_TEXT);
         if (body == null) body = ex.getCharSequence(Notification.EXTRA_TEXT);
         if (body == null && title == null) return null;
-        if (title == null) return body.toString();
-        if (body == null) return title.toString();
-        return title + ": " + body;
+        m.sender = title != null ? title.toString() : null;
+        m.body = body != null ? body.toString() : "";
+        return m;
     }
 
+    private String compose(String label, Msg m) {
+        String who = m.sender;
+        if (who != null && m.convo != null) who += " na " + m.convo;
+        String body = clean(m.body);
+        String out;
+        switch (Prefs.str(this, "content")) {
+            case "app":
+                return "Powiadomienie z " + label;
+            case "sender":
+                if (m.messaging) out = "Wiadomość od " + who;
+                else out = who != null ? who : "Powiadomienie z " + label;
+                break;
+            default:
+                if (who == null) out = body;
+                else out = body.isEmpty() ? who : who + ". " + body;
+        }
+        if (Prefs.bool(this, "readApp")) out = label + ". " + out;
+        return out;
+    }
+
+    private String clean(String s) {
+        if (Prefs.bool(this, "stripLinks")) s = s.replaceAll("(https?://|www\\.)\\S+", "link");
+        if (Prefs.bool(this, "stripEmoji")) {
+            s = s.replaceAll("<a?:\\w+:\\d+>", " ").replaceAll(":[A-Za-z_][A-Za-z0-9_]+:", " ");
+            StringBuilder b = new StringBuilder();
+            s.codePoints().forEach(cp -> {
+                int t = Character.getType(cp);
+                if (t == Character.OTHER_SYMBOL || t == Character.SURROGATE || t == Character.PRIVATE_USE
+                        || cp == 0xFE0F || cp == 0x200D || (cp >= 0x1F3FB && cp <= 0x1F3FF)) return;
+                b.appendCodePoint(cp);
+            });
+            s = b.toString();
+        }
+        s = s.replaceAll("\\s+", " ").trim();
+        int max = Prefs.integer(this, "maxLen");
+        if (max > 0 && s.length() > max) {
+            int cut = s.lastIndexOf(' ', max);
+            s = s.substring(0, cut > max / 2 ? cut : max) + ", i tak dalej";
+        }
+        return s;
+    }
+
+    private String appLabel(String pkg) {
+        String l = labels.get(pkg);
+        if (l != null) return l;
+        try {
+            PackageManager pm = getPackageManager();
+            l = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+        } catch (Exception e) {
+            l = pkg;
+        }
+        labels.put(pkg, l);
+        return l;
+    }
+
+    // ---------------------------------------------------------------- speaking
+
     synchronized void speak(String text) {
-        if (!ttsReady) return;
-        if (pending++ == 0) audio.requestAudioFocus(focus);
-        tts.speak(text.replace(":", "."), TextToSpeech.QUEUE_ADD, null, "n" + System.nanoTime());
+        if (!ttsReady || tts == null) return;
+        boolean flush = Prefs.bool(this, "interrupt");
+        if (pending == 0) {
+            String f = Prefs.str(this, "focus");
+            if (!"none".equals(f) && audio != null) {
+                activeFocus = new AudioFocusRequest.Builder("pause".equals(f)
+                        ? AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                        : AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(Speech.attrs()).build();
+                audio.requestAudioFocus(activeFocus);
+            }
+        }
+        pending++;
+        idleTicks = 0;
+        tts.speak(text, flush ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
+                Speech.params(this), "n" + System.nanoTime());
+        main.removeCallbacks(watchdog);
+        main.postDelayed(watchdog, 1500);
+    }
+
+    synchronized void stopSpeaking() {
+        if (tts != null) tts.stop();
+        release();
     }
 
     private synchronized void finished() {
-        if (pending > 0 && --pending == 0) audio.abandonAudioFocusRequest(focus);
+        if (pending > 0) pending--;
+        if (pending == 0) release();
+    }
+
+    private synchronized void release() {
+        pending = 0;
+        main.removeCallbacks(watchdog);
+        if (activeFocus != null && audio != null) audio.abandonAudioFocusRequest(activeFocus);
+        activeFocus = null;
     }
 }
