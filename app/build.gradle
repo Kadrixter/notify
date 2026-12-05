@@ -1,0 +1,47 @@
+plugins {
+    id 'com.android.application'
+}
+
+def vp = new Properties()
+file("$rootDir/version.properties").withInputStream { vp.load(it) }
+
+// Signing data stays out of git: keystore.properties + keystore/ are ignored.
+def ks = new Properties()
+def ksFile = file("$rootDir/keystore.properties")
+if (ksFile.exists()) ksFile.withInputStream { ks.load(it) }
+
+android {
+    namespace 'com.kadrixter.notify'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.kadrixter.notify'
+        minSdk 26
+        targetSdk 34
+        versionCode vp.getProperty('versionCode').toInteger()
+        versionName vp.getProperty('versionName')
+    }
+
+    signingConfigs {
+        release {
+            if (ks.getProperty('storeFile')) {
+                storeFile file("$rootDir/" + ks.getProperty('storeFile'))
+                storePassword ks.getProperty('storePassword')
+                keyAlias ks.getProperty('keyAlias')
+                keyPassword ks.getProperty('keyPassword')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
