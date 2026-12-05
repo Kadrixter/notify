@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
     private long lastCheck = 0;
     private int shownHistory = -1;
 
-    private TextView status, accessState, btState, appsSummary;
+    private TextView status, accessState, btState, batteryState, appsSummary;
     private Button quietButton;
     private LinearLayout accessButtons, devices, history;
     private Spinner engineSpinner, voiceSpinner;
@@ -97,14 +97,13 @@ public class MainActivity extends Activity {
         buildContent(root);
         buildWhenNot(root);
         buildMusic(root);
+        buildBattery(root);
         buildRecommended(root);
         LinearLayout h = Ui.section(this, root, "Ostatnie powiadomienia");
         history = Ui.vertical(this);
         h.addView(history);
 
-        if (!BtWatcher.hasPermission(this)) {
-            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 1);
-        }
+        requestMissingPermissions();
         initUiTts();
     }
 
@@ -140,6 +139,9 @@ public class MainActivity extends Activity {
         btState = Ui.text(this, "", 15, Ui.TEXT);
         btState.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 6));
         c.addView(btState);
+        batteryState = Ui.text(this, "", 15, Ui.TEXT);
+        batteryState.setPadding(0, 0, 0, Ui.dp(this, 6));
+        c.addView(batteryState);
     }
 
     private void buildReading(LinearLayout root) {
@@ -211,6 +213,18 @@ public class MainActivity extends Activity {
         Spinner s = Ui.spinner(this, c, "Podczas czytania");
         Ui.bind(s, Arrays.asList("Ściszaj muzykę", "Pauzuj muzykę", "Nic nie zmieniaj"),
                 Arrays.asList("duck", "pause", "none"), "focus", null);
+    }
+
+    private void buildBattery(LinearLayout root) {
+        LinearLayout c = Ui.section(this, root, "Bateria słuchawek");
+        Ui.toggle(this, c, "Bateria w powiadomieniu", "lewa, prawa i etui na pasku powiadomień", "batteryNotif", null);
+        Ui.toggle(this, c, "Ostrzeżenie głosem", "gdy słuchawki spadną do 15%", "lowBatteryVoice", null);
+        TextView t = Ui.text(this, "AirPods / Beats: lewa, prawa i etui.\n"
+                + "Słuchawki z Google Fast Pair (Sony, JBL, Soundcore, Nothing, Realme, OnePlus, Pixel Buds…): "
+                + "lewa, prawa i etui, jeśli je rozgłaszają (zwykle po otwarciu etui).\n"
+                + "Pozostałe: jeden poziom baterii, taki jak w ustawieniach Bluetooth.", 13, Ui.SUB);
+        t.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+        c.addView(t);
     }
 
     private void buildRecommended(LinearLayout root) {
@@ -295,6 +309,19 @@ public class MainActivity extends Activity {
         loadDevices();
     }
 
+    private void requestMissingPermissions() {
+        List<String> need = new ArrayList<>();
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            need.add(Manifest.permission.BLUETOOTH_CONNECT);
+            need.add(Manifest.permission.BLUETOOTH_SCAN);
+        } else {
+            need.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) need.add(Manifest.permission.POST_NOTIFICATIONS);
+        need.removeIf(p -> checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), 1);
+    }
+
     // ---------------------------------------------------------------- state
 
     private boolean hasNotificationAccess() {
@@ -325,6 +352,9 @@ public class MainActivity extends Activity {
             else bt = "● Połączono: " + dev + " – czytam";
         }
         btState.setText(bt);
+        String bat = BatteryMonitor.summary;
+        batteryState.setVisibility(bat.isEmpty() ? View.GONE : View.VISIBLE);
+        batteryState.setText("🔋 " + bat);
 
         String mode = Prefs.str(this, "appMode");
         if ("white".equals(mode)) appsSummary.setText("Tylko zaznaczone: " + Prefs.set(this, "white").size() + " aplikacji");

@@ -37,6 +37,8 @@ final class Prefs {
         D.put("quietFrom", 23 * 60);
         D.put("quietTo", 7 * 60);
         D.put("focus", "duck");           // duck | pause | none
+        D.put("batteryNotif", true);
+        D.put("lowBatteryVoice", true);
     }
 
     static SharedPreferences sp(Context c) {

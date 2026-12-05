@@ -56,6 +56,28 @@ final class BtWatcher {
         return out;
     }
 
+    /** Connected audio devices, without duplicates across profiles. */
+    java.util.List<BluetoothDevice> connectedDevices() {
+        java.util.List<BluetoothDevice> out = new java.util.ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < proxies.size(); i++) {
+            try {
+                for (BluetoothDevice d : proxies.valueAt(i).getConnectedDevices()) {
+                    if (seen.add(d.getAddress())) out.add(d);
+                }
+            } catch (SecurityException ignored) { }
+        }
+        return out;
+    }
+
+    /** Device whose battery to show: a selected one if connected, else any connected headset. */
+    BluetoothDevice batteryTarget(Context ctx) {
+        Set<String> sel = Prefs.set(ctx, "devices");
+        java.util.List<BluetoothDevice> con = connectedDevices();
+        for (BluetoothDevice d : con) if (sel.contains(d.getAddress())) return d;
+        return con.isEmpty() ? null : con.get(0);
+    }
+
     /** Names of connected devices that the user selected, empty if none. */
     String selectedConnected(Context ctx) {
         Set<String> sel = Prefs.set(ctx, "devices");

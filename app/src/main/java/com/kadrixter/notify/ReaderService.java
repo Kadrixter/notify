@@ -37,6 +37,7 @@ public class ReaderService extends NotificationListenerService
     private volatile boolean ttsReady;
     private int ttsGen = 0;
     private BtWatcher bt;
+    private BatteryMonitor battery;
     private AudioManager audio;
     private PowerManager power;
     private AudioFocusRequest activeFocus;
@@ -63,6 +64,8 @@ public class ReaderService extends NotificationListenerService
         bt = new BtWatcher(this);
         initTts();
         Prefs.sp(this).registerOnSharedPreferenceChangeListener(this);
+        battery = new BatteryMonitor(this);
+        battery.start();
     }
 
     @Override
@@ -80,6 +83,7 @@ public class ReaderService extends NotificationListenerService
         if (tts != null) { tts.shutdown(); tts = null; }
         ttsReady = false;
         release();
+        if (battery != null) { battery.stop(); battery = null; }
         if (bt != null) { bt.close(); bt = null; }
     }
 
@@ -106,7 +110,9 @@ public class ReaderService extends NotificationListenerService
 
     @Override
     public void onSharedPreferenceChanged(SharedPreferences sp, String key) {
-        if ("engine".equals(key)) initTts();
+        if ("batteryNotif".equals(key) || "devices".equals(key)) {
+            if (battery != null) battery.refresh();
+        } else if ("engine".equals(key)) initTts();
         else if (ttsReady && ("voice".equals(key) || "rate".equals(key) || "pitch".equals(key))) {
             Speech.apply(this, tts);
         }
@@ -123,9 +129,12 @@ public class ReaderService extends NotificationListenerService
         return s.bt.selectedConnected(ctx);
     }
 
+    BtWatcher bt() { return bt; }
+
     void refreshBluetooth() {
         if (bt != null) bt.close();
         bt = new BtWatcher(this);
+        if (battery != null) main.postDelayed(battery::refresh, 1500);
     }
 
     // ---------------------------------------------------------------- notifications
