@@ -82,6 +82,7 @@ public class MainActivity extends Activity {
         buildHeader(root);
         buildStatus(root);
         buildReading(root);
+        CarSection.build(this, root);
         buildApps(root);
         buildVoice(root);
         buildContent(root);
@@ -171,6 +172,7 @@ public class MainActivity extends Activity {
         LinearLayout r2 = Ui.row(this, c);
         Ui.button(this, r2, "Pobierz głosy", v -> installVoices());
         Ui.button(this, r2, "Ustawienia mowy", v -> openTtsSettings());
+        Ui.toggle(this, c, "Automatyczny język", "angielskie wiadomości czyta angielskim głosem", "autoLang", null);
     }
 
     private void buildContent(LinearLayout root) {
@@ -179,6 +181,10 @@ public class MainActivity extends Activity {
         Ui.bind(content, Arrays.asList("Kto pisze + wiadomość", "Tylko kto pisze", "Tylko nazwa aplikacji"),
                 Arrays.asList("full", "sender", "app"), "content", null);
         Ui.toggle(this, c, "Mów nazwę aplikacji", "np. „Discord. Kuba. Siema”", "readApp", null);
+        Ui.toggle(this, c, "Łącz wiadomości od tej samej osoby",
+                "kto pisze tylko przy pierwszej, dalej same wiadomości", "groupSame", null);
+        Ui.seek(this, c, "Po przerwie znów mów kto pisze", "groupGap", 1, 30, 1, v -> v + " min");
+        Ui.toggle(this, c, "Zapowiadaj połączenia", "„Dzwoni Kuba” – telefon, Discord, WhatsApp…", "announceCalls", null);
         Ui.seek(this, c, "Maks. długość", "maxLen", 0, 50, 10, v -> v == 0 ? "bez limitu" : v + " znaków");
         Ui.toggle(this, c, "Linki jako słowo „link”", null, "stripLinks", null);
         Ui.toggle(this, c, "Pomijaj emoji", "także :emotki: z Discorda", "stripEmoji", null);
@@ -389,6 +395,7 @@ public class MainActivity extends Activity {
         BluetoothAdapter ad = bm == null ? null : bm.getAdapter();
         if (ad == null) { addInfo("Brak Bluetooth."); return; }
         Set<String> selected = Prefs.set(this, "devices");
+        Set<String> cars = Prefs.set(this, "cars");
         Set<BluetoothDevice> bonded;
         try { bonded = ad.getBondedDevices(); } catch (SecurityException e) { bonded = null; }
         if (bonded == null || bonded.isEmpty()) {
@@ -405,7 +412,18 @@ public class MainActivity extends Activity {
             cb.setChecked(selected.contains(d.getAddress()));
             String addr = d.getAddress();
             cb.setOnCheckedChangeListener((b, on) -> Prefs.setMember(this, "devices", addr, on));
-            devices.addView(cb);
+            CheckBox car = new CheckBox(this);
+            car.setText("Auto");
+            car.setTextColor(Ui.SUB);
+            car.setTextSize(14);
+            car.setChecked(cars.contains(addr));
+            car.setOnCheckedChangeListener((b, on) -> Prefs.setMember(this, "cars", addr, on));
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(cb, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+            row.addView(car);
+            devices.addView(row);
         }
     }
 

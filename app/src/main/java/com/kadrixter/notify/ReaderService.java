@@ -32,6 +32,8 @@ public class ReaderService extends NotificationListenerService
     private final Map<String, String> lastSpoken = new HashMap<>();
     private final Map<String, Long> lastTime = new HashMap<>();
     private final Map<String, String> labels = new HashMap<>();
+    private final Grouper grouper = new Grouper();
+    private final Calls calls = new Calls();
 
     private TextToSpeech tts;
     private volatile boolean ttsReady;
@@ -145,6 +147,10 @@ public class ReaderService extends NotificationListenerService
         if (pkg.equals(getPackageName()) || !Prefs.bool(this, "enabled")) return;
 
         Notification n = sbn.getNotification();
+        if (Notification.CATEGORY_CALL.equals(n.category)) {
+            handleCall(sbn, n, pkg);
+            return;
+        }
         if ((n.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_GROUP_SUMMARY
                 | Notification.FLAG_FOREGROUND_SERVICE)) != 0) return;
         String cat = n.category;
@@ -162,24 +168,53 @@ public class ReaderService extends NotificationListenerService
 
         String label = appLabel(pkg);
         String shown = (m.sender != null ? m.sender + ": " : "") + m.body;
-        String reason = skipReason(pkg, key);
+        boolean car = bt != null && bt.carConnected(this);
+        String reason = skipReason(pkg, key, car);
         if (reason != null) {
             History.add(label, shown, reason);
             return;
         }
-        String spoken = compose(label, m);
-        if (spoken.trim().isEmpty()) return;
+        boolean cont = Prefs.bool(this, "groupSame") && grouper.continues(
+                pkg + "|" + m.sender + "|" + m.convo, Prefs.integer(this, "groupGap") * 60_000L);
+        String[] parts = compose(label, m, car, cont);
+        if ((parts[0] + parts[1]).trim().isEmpty()) return;
         lastTime.put(key, System.currentTimeMillis());
-        speak(spoken);
+        boolean en = Prefs.bool(this, "autoLang") && Lang.isEnglish(parts[1]);
+        speakParts(parts[0], parts[1], en ? "en" : "pl", car);
         History.add(label, shown, null);
+    }
+
+    /** Announces an incoming call once: "Dzwoni Kuba" (phone) or "Discord. Dzwoni Kuba". */
+    private void handleCall(StatusBarNotification sbn, Notification n, String pkg) {
+        if (!Prefs.bool(this, "announceCalls") || !Calls.isIncoming(n) || !calls.firstTime(sbn.getKey())) return;
+        String label = appLabel(pkg);
+        String caller = Calls.caller(n);
+        String reason = null;
+        if (Prefs.bool(this, "requireDevice") && (bt == null || bt.selectedConnected(this).isEmpty())) {
+            reason = "wybrane słuchawki niepołączone";
+        } else if (Prefs.bool(this, "respectDnd") && getCurrentInterruptionFilter() > INTERRUPTION_FILTER_ALL) {
+            Ranking r = new Ranking();
+            RankingMap map = getCurrentRanking();
+            if (map != null && map.getRanking(sbn.getKey(), r) && !r.matchesInterruptionFilter()) {
+                reason = "tryb Nie przeszkadzać";
+            }
+        }
+        if (reason == null && Prefs.bool(this, "quiet") && inQuietHours()) reason = "godziny ciszy";
+        if (reason == null && !ttsReady) reason = "syntezator mowy niegotowy";
+        History.add(label, "Połączenie" + (caller != null ? ": " + caller : ""), reason);
+        if (reason != null) return;
+        grouper.reset();
+        boolean car = bt != null && bt.carConnected(this);
+        speakParts(Calls.text(this, pkg, label, caller), "", "pl", car);
     }
 
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn) {
         lastSpoken.remove(sbn.getKey());
+        calls.removed(sbn.getKey());
     }
 
-    private String skipReason(String pkg, String key) {
+    private String skipReason(String pkg, String key, boolean car) {
         String mode = Prefs.str(this, "appMode");
         if ("white".equals(mode) && !Prefs.set(this, "white").contains(pkg)) return "aplikacja spoza białej listy";
         if ("black".equals(mode) && Prefs.set(this, "black").contains(pkg)) return "aplikacja na czarnej liście";
@@ -204,7 +239,7 @@ public class ReaderService extends NotificationListenerService
             if (mode2 == AudioManager.MODE_IN_CALL || mode2 == AudioManager.MODE_IN_COMMUNICATION
                     || mode2 == AudioManager.MODE_RINGTONE) return "trwa rozmowa";
         }
-        if (Prefs.bool(this, "skipScreenOn") && power != null && power.isInteractive()) return "ekran włączony";
+        if (Profile.bool(this, car, "skipScreenOn") && power != null && power.isInteractive()) return "ekran włączony";
         if (Prefs.bool(this, "quiet") && inQuietHours()) return "godziny ciszy";
         int cooldown = Prefs.integer(this, "cooldown");
         Long last = lastTime.get(key);
@@ -260,24 +295,28 @@ public class ReaderService extends NotificationListenerService
         return m;
     }
 
-    private String compose(String label, Msg m) {
+    /** Returns {head, body}: head is who / app name, body the message. */
+    private String[] compose(String label, Msg m, boolean car, boolean cont) {
         String who = m.sender;
         if (who != null && m.convo != null) who += " na " + m.convo;
         String body = clean(m.body);
-        String out;
-        switch (Prefs.str(this, "content")) {
+        String head, text;
+        switch (Profile.str(this, car, "content")) {
             case "app":
-                return "Powiadomienie z " + label;
+                return new String[]{"Powiadomienie z " + label, ""};
             case "sender":
-                if (m.messaging) out = "Wiadomość od " + who;
-                else out = who != null ? who : "Powiadomienie z " + label;
+                if (cont) return new String[]{"Kolejna wiadomość", ""};
+                if (m.messaging) head = "Wiadomość od " + who;
+                else head = who != null ? who : "Powiadomienie z " + label;
+                text = "";
                 break;
             default:
-                if (who == null) out = body;
-                else out = body.isEmpty() ? who : who + ". " + body;
+                if (cont) return new String[]{body.isEmpty() && who != null ? who : "", body};
+                head = who != null ? who : "";
+                text = body;
         }
-        if (Prefs.bool(this, "readApp")) out = label + ". " + out;
-        return out;
+        if (Profile.bool(this, car, "readApp")) head = head.isEmpty() ? label : label + ". " + head;
+        return new String[]{head, text};
     }
 
     private String clean(String s) {
@@ -317,7 +356,12 @@ public class ReaderService extends NotificationListenerService
 
     // ---------------------------------------------------------------- speaking
 
-    synchronized void speak(String text) {
+    void speak(String text) {
+        speakParts(text, "", "pl", bt != null && bt.carConnected(this));
+    }
+
+    /** Speaks head in Polish and body in bodyLang; rate and volume come from the active profile. */
+    synchronized void speakParts(String head, String body, String bodyLang, boolean car) {
         if (!ttsReady || tts == null) return;
         boolean flush = Prefs.bool(this, "interrupt");
         if (pending == 0) {
@@ -330,12 +374,26 @@ public class ReaderService extends NotificationListenerService
                 audio.requestAudioFocus(activeFocus);
             }
         }
-        pending++;
-        idleTicks = 0;
-        tts.speak(text, flush ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
-                Speech.params(this), "n" + System.nanoTime());
+        int rate = Profile.integer(this, car, "rate");
+        Bundle params = Speech.params(Profile.integer(this, car, "volume"));
+        if ("en".equals(bodyLang) && !body.isEmpty()) {
+            if (!head.isEmpty()) {
+                utter(head, "pl", rate, params, flush);
+                flush = false;
+            }
+            utter(body, "en", rate, params, flush);
+        } else {
+            utter(head.isEmpty() ? body : body.isEmpty() ? head : head + ". " + body, "pl", rate, params, flush);
+        }
         main.removeCallbacks(watchdog);
         main.postDelayed(watchdog, 1500);
+    }
+
+    private void utter(String text, String lang, int rate, Bundle params, boolean flush) {
+        Speech.useLang(this, tts, lang, rate);
+        pending++;
+        idleTicks = 0;
+        tts.speak(text, flush ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, params, "n" + System.nanoTime());
     }
 
     synchronized void stopSpeaking() {

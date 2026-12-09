@@ -39,6 +39,15 @@ final class Prefs {
         D.put("focus", "duck");           // duck | pause | none
         D.put("batteryNotif", true);
         D.put("lowBatteryVoice", true);
+        D.put("groupSame", true);
+        D.put("groupGap", 5);             // minutes
+        D.put("announceCalls", true);
+        D.put("autoLang", true);
+        D.put("car_content", "full");
+        D.put("car_readApp", true);
+        D.put("car_rate", 100);
+        D.put("car_volume", 100);
+        D.put("car_skipScreenOn", false);
     }
 
     static SharedPreferences sp(Context c) {

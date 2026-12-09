@@ -50,10 +50,42 @@ final class Speech {
         tts.setAudioAttributes(attrs());
     }
 
-    static Bundle params(Context c) {
+    static Bundle params(Context c) { return params(Prefs.integer(c, "volume")); }
+
+    static Bundle params(int volume) {
         Bundle b = new Bundle();
-        b.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, Prefs.integer(c, "volume") / 100f);
+        b.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume / 100f);
         return b;
+    }
+
+    /** Best installed English voice of the engine: offline first, then US, then quality. */
+    static Voice english(TextToSpeech tts) {
+        Voice best = null;
+        int bestScore = -1;
+        try {
+            for (Voice v : tts.getVoices()) {
+                if (!"en".equals(v.getLocale().getLanguage())) continue;
+                Set<String> f = v.getFeatures();
+                if (f != null && f.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) continue;
+                int score = v.getQuality() + (v.isNetworkConnectionRequired() ? 0 : 1000)
+                        + ("US".equals(v.getLocale().getCountry()) ? 200 : 0);
+                if (score > bestScore) { bestScore = score; best = v; }
+            }
+        } catch (Exception ignored) { }
+        return best;
+    }
+
+    /** Switches to the user's voice ("pl") or an English one ("en"); rate comes from the profile. */
+    static void useLang(Context c, TextToSpeech tts, String lang, int rate) {
+        boolean done = false;
+        if ("en".equals(lang)) {
+            Voice v = english(tts);
+            try {
+                done = v != null ? tts.setVoice(v) == TextToSpeech.SUCCESS : tts.setLanguage(Locale.US) >= 0;
+            } catch (Exception ignored) { }
+        }
+        if (!done) apply(c, tts);
+        tts.setSpeechRate(rate / 100f);
     }
 
     /** Polish voices of the engine; all voices if it has no Polish ones. */

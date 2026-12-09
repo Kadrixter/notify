@@ -81,6 +81,7 @@ final class BtWatcher {
     /** Names of connected devices that the user selected, empty if none. */
     String selectedConnected(Context ctx) {
         Set<String> sel = Prefs.set(ctx, "devices");
+        sel.addAll(Prefs.set(ctx, "cars"));
         for (String a : connected()) {
             if (sel.contains(a)) {
                 try {
@@ -92,6 +93,14 @@ final class BtWatcher {
             }
         }
         return "";
+    }
+
+    /** True if a device marked as car is connected. */
+    boolean carConnected(Context ctx) {
+        Set<String> cars = Prefs.set(ctx, "cars");
+        if (cars.isEmpty()) return false;
+        for (String a : connected()) if (cars.contains(a)) return true;
+        return false;
     }
 
     void close() {
