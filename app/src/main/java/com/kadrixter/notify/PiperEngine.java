@@ -38,7 +38,7 @@ final class PiperEngine {
         }
         if (cancelled.get()) return true;
         float[] s = audio.getSamples();
-        if (s.length == 0) return true;
+        if (s.length == 0) return false; // nothing generated: let the system voice read it
         short[] pcm = new short[s.length];
         for (int i = 0; i < s.length; i++) {
             float v = Math.max(-1f, Math.min(1f, s[i]));
