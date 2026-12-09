@@ -17,7 +17,7 @@ public class InstallReceiver extends BroadcastReceiver {
                 ctx.startActivity(confirm);
             }
         } else if (status != PackageInstaller.STATUS_SUCCESS) {
-            MainActivity.onInstallFailed(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+            UpdateSection.onInstallFailed(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
         }
     }
 }

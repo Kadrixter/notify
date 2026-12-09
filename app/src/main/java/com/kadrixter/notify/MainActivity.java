@@ -13,7 +13,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
@@ -27,7 +26,6 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
-import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -42,21 +40,18 @@ import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 public class MainActivity extends Activity {
-    private static final long UPDATE_INTERVAL_MS = 8000;
     private static final long UI_INTERVAL_MS = 2000;
     private static final String SAMPLE = "Discord. Kuba. Siema, tak brzmi wybrany głos.";
 
-    private static volatile boolean updating = false;
     private static volatile MainActivity current;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private int currentVersion;
-    private boolean askedForPermission = false;
-    private long lastCheck = 0;
+    private UpdateSection updates;
     private int shownHistory = -1;
 
-    private TextView status, accessState, btState, batteryState, appsSummary;
+    private TextView accessState, btState, batteryState, appsSummary;
     private Button quietButton;
     private LinearLayout accessButtons, devices, history;
     private Spinner engineSpinner, voiceSpinner;
@@ -64,11 +59,6 @@ public class MainActivity extends Activity {
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            long now = SystemClock.elapsedRealtime();
-            if (lastCheck == 0 || now - lastCheck >= UPDATE_INTERVAL_MS) {
-                lastCheck = now;
-                check();
-            }
             refreshState();
             handler.postDelayed(this, UI_INTERVAL_MS);
         }
@@ -99,6 +89,8 @@ public class MainActivity extends Activity {
         buildMusic(root);
         buildBattery(root);
         buildRecommended(root);
+        updates = new UpdateSection(this, io);
+        updates.build(root);
         LinearLayout h = Ui.section(this, root, "Ostatnie powiadomienia");
         history = Ui.vertical(this);
         h.addView(history);
@@ -118,9 +110,6 @@ public class MainActivity extends Activity {
         name.setTypeface(name.getTypeface(), android.graphics.Typeface.BOLD);
         head.addView(name);
         head.addView(Ui.text(this, "wersja " + BuildConfigCompat.versionName(this) + " (" + currentVersion + ")", 13, Ui.SUB));
-        status = Ui.text(this, "Sprawdzanie aktualizacji…", 12, Ui.SUB);
-        status.setGravity(Gravity.CENTER);
-        head.addView(status);
         root.addView(head, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
     }
 
@@ -282,7 +271,7 @@ public class MainActivity extends Activity {
         current = this;
         loadDevices();
         shownHistory = -1;
-        lastCheck = 0;
+        updates.onResume();
         handler.removeCallbacks(tick);
         handler.post(tick);
     }
@@ -292,6 +281,7 @@ public class MainActivity extends Activity {
         super.onPause();
         handler.removeCallbacks(tick);
         if (current == this) current = null;
+        updates.onPause();
     }
 
     @Override
@@ -513,57 +503,5 @@ public class MainActivity extends Activity {
             }, to / 60, to % 60, true).show();
             updateQuietButton();
         }, from / 60, from % 60, true).show();
-    }
-
-    // ---------------------------------------------------------------- auto-update
-
-    private void check() {
-        if (updating) return;
-        io.execute(() -> {
-            try {
-                int latest = Updater.fetchLatestVersion();
-                String time = new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date());
-                if (latest > currentVersion) runOnUiThread(() -> startUpdate(latest));
-                else if (latest > 0) setStatus("Aktualna wersja · sprawdzono " + time);
-                else setStatus("Brak informacji o wersji · " + time);
-            } catch (Exception e) {
-                setStatus("Brak połączenia · ponowię za 8 s");
-            }
-        });
-    }
-
-    private void startUpdate(int latest) {
-        if (updating) return;
-        if (!getPackageManager().canRequestPackageInstalls()) {
-            setStatus("Dostępna wersja " + latest + ". Zezwól na instalowanie z tego źródła.");
-            if (!askedForPermission) {
-                askedForPermission = true;
-                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + getPackageName())));
-            }
-            return;
-        }
-        updating = true;
-        setStatus("Pobieranie wersji " + latest + "…");
-        io.execute(() -> {
-            try {
-                File apk = Updater.download(this, latest);
-                setStatus("Instalowanie wersji " + latest + "…");
-                Updater.install(this, apk);
-            } catch (Exception e) {
-                updating = false;
-                setStatus("Błąd aktualizacji: " + e.getMessage());
-            }
-        });
-    }
-
-    static void onInstallFailed(String message) {
-        updating = false;
-        MainActivity a = current;
-        if (a != null) a.setStatus("Instalacja nieudana" + (message != null ? ": " + message : ""));
-    }
-
-    private void setStatus(String text) {
-        runOnUiThread(() -> status.setText(text));
     }
 }
