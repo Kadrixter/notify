@@ -43,20 +43,7 @@ public class ReaderService extends NotificationListenerService
     private AudioManager audio;
     private PowerManager power;
     private AudioFocusRequest activeFocus;
-    private int pending = 0;
-    private int idleTicks = 0;
-
-    private final Runnable watchdog = new Runnable() {
-        @Override public void run() {
-            synchronized (ReaderService.this) {
-                if (pending == 0) return;
-                if (tts == null || !tts.isSpeaking()) {
-                    if (++idleTicks >= 2) { release(); return; }
-                } else idleTicks = 0;
-            }
-            main.postDelayed(this, 1500);
-        }
-    };
+    private SpeechQueue queue;
 
     @Override
     public void onListenerConnected() {
@@ -64,6 +51,7 @@ public class ReaderService extends NotificationListenerService
         audio = getSystemService(AudioManager.class);
         power = getSystemService(PowerManager.class);
         bt = new BtWatcher(this);
+        queue = new SpeechQueue(this, new PiperEngine(this), () -> main.post(this::releaseIfIdle));
         initTts();
         Prefs.sp(this).registerOnSharedPreferenceChangeListener(this);
         battery = new BatteryMonitor(this);
@@ -82,6 +70,7 @@ public class ReaderService extends NotificationListenerService
     private void shutdown() {
         if (instance == this) instance = null;
         Prefs.sp(this).unregisterOnSharedPreferenceChangeListener(this);
+        if (queue != null) { queue.shutdown(); queue = null; }
         if (tts != null) { tts.shutdown(); tts = null; }
         ttsReady = false;
         release();
@@ -90,6 +79,7 @@ public class ReaderService extends NotificationListenerService
     }
 
     private void initTts() {
+        if (queue != null) queue.setTts(null);
         if (tts != null) tts.shutdown();
         ttsReady = false;
         final int gen = ++ttsGen;
@@ -102,11 +92,12 @@ public class ReaderService extends NotificationListenerService
         if (gen != ttsGen || tts == null || status != TextToSpeech.SUCCESS) return;
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String id) { }
-            @Override public void onDone(String id) { finished(); }
-            @Override public void onError(String id) { finished(); }
-            @Override public void onStop(String id, boolean interrupted) { finished(); }
+            @Override public void onDone(String id) { done(id); }
+            @Override public void onError(String id) { done(id); }
+            @Override public void onStop(String id, boolean interrupted) { done(id); }
         });
         Speech.apply(this, tts);
+        if (queue != null) queue.setTts(tts);
         ttsReady = true;
     }
 
@@ -122,7 +113,12 @@ public class ReaderService extends NotificationListenerService
 
     static ReaderService get() { return instance; }
 
-    boolean isReady() { return ttsReady; }
+    boolean isReady() { return ttsReady || Piper.installed(this, Prefs.str(this, "piperPl")); }
+
+    private void done(String id) {
+        SpeechQueue q = queue;
+        if (q != null) q.utteranceDone(id);
+    }
 
     /** Name of the selected device connected right now, "" if none, null if the service is off. */
     static String activeDevice(Context ctx) {
@@ -200,7 +196,7 @@ public class ReaderService extends NotificationListenerService
             }
         }
         if (reason == null && Prefs.bool(this, "quiet") && inQuietHours()) reason = "godziny ciszy";
-        if (reason == null && !ttsReady) reason = "syntezator mowy niegotowy";
+        if (reason == null && !isReady()) reason = "syntezator mowy niegotowy";
         History.add(label, "Połączenie" + (caller != null ? ": " + caller : ""), reason);
         if (reason != null) return;
         grouper.reset();
@@ -246,7 +242,7 @@ public class ReaderService extends NotificationListenerService
         if (cooldown > 0 && last != null && System.currentTimeMillis() - last < cooldown * 1000L) {
             return "przerwa dla tej rozmowy";
         }
-        if (!ttsReady) return "syntezator mowy niegotowy";
+        if (!isReady()) return "syntezator mowy niegotowy";
         return null;
     }
 
@@ -362,9 +358,9 @@ public class ReaderService extends NotificationListenerService
 
     /** Speaks head in Polish and body in bodyLang; rate and volume come from the active profile. */
     synchronized void speakParts(String head, String body, String bodyLang, boolean car) {
-        if (!ttsReady || tts == null) return;
+        if (queue == null) return;
         boolean flush = Prefs.bool(this, "interrupt");
-        if (pending == 0) {
+        if (activeFocus == null) {
             String f = Prefs.str(this, "focus");
             if (!"none".equals(f) && audio != null) {
                 activeFocus = new AudioFocusRequest.Builder("pause".equals(f)
@@ -375,40 +371,35 @@ public class ReaderService extends NotificationListenerService
             }
         }
         int rate = Profile.integer(this, car, "rate");
-        Bundle params = Speech.params(Profile.integer(this, car, "volume"));
+        float volume = Profile.integer(this, car, "volume") / 100f;
         if ("en".equals(bodyLang) && !body.isEmpty()) {
             if (!head.isEmpty()) {
-                utter(head, "pl", rate, params, flush);
+                enqueue(head, "pl", rate, volume, flush);
                 flush = false;
             }
-            utter(body, "en", rate, params, flush);
+            enqueue(body, "en", rate, volume, flush);
         } else {
-            utter(head.isEmpty() ? body : body.isEmpty() ? head : head + ". " + body, "pl", rate, params, flush);
+            enqueue(head.isEmpty() ? body : body.isEmpty() ? head : head + ". " + body, "pl", rate, volume, flush);
         }
-        main.removeCallbacks(watchdog);
-        main.postDelayed(watchdog, 1500);
     }
 
-    private void utter(String text, String lang, int rate, Bundle params, boolean flush) {
-        Speech.useLang(this, tts, lang, rate);
-        pending++;
-        idleTicks = 0;
-        tts.speak(text, flush ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, params, "n" + System.nanoTime());
+    /** Piper voice for the language if one is chosen and downloaded, the system voice otherwise. */
+    private void enqueue(String text, String lang, int rate, float volume, boolean flush) {
+        String id = Prefs.str(this, "en".equals(lang) ? "piperEn" : "piperPl");
+        if (!Piper.installed(this, id)) id = null;
+        queue.add(new SpeechQueue.Item(text, lang, id, rate, volume), flush);
     }
 
     synchronized void stopSpeaking() {
-        if (tts != null) tts.stop();
+        if (queue != null) queue.stop();
         release();
     }
 
-    private synchronized void finished() {
-        if (pending > 0) pending--;
-        if (pending == 0) release();
+    private synchronized void releaseIfIdle() {
+        if (queue == null || queue.pending() == 0) release();
     }
 
     private synchronized void release() {
-        pending = 0;
-        main.removeCallbacks(watchdog);
         if (activeFocus != null && audio != null) audio.abandonAudioFocusRequest(activeFocus);
         activeFocus = null;
     }

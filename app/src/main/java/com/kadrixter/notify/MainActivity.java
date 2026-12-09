@@ -85,6 +85,7 @@ public class MainActivity extends Activity {
         CarSection.build(this, root);
         buildApps(root);
         buildVoice(root);
+        new PiperSection(this, io, this::test).build(root);
         buildContent(root);
         buildWhenNot(root);
         buildMusic(root);

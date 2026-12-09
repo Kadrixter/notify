@@ -43,6 +43,8 @@ final class Prefs {
         D.put("groupGap", 5);             // minutes
         D.put("announceCalls", true);
         D.put("autoLang", true);
+        D.put("piperPl", "");
+        D.put("piperEn", "");
         D.put("car_content", "full");
         D.put("car_readApp", true);
         D.put("car_rate", 100);
