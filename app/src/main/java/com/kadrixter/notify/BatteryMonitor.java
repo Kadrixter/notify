@@ -59,6 +59,7 @@ final class BatteryMonitor {
 
     private BluetoothDevice target;
     private String targetName = "";
+    private boolean car;
     private int generic = -1;
 
     private int left = -1, right = -1, kase = -1, single = -1;
@@ -168,6 +169,7 @@ final class BatteryMonitor {
         } catch (SecurityException e) {
             targetName = t.getAddress();
         }
+        car = Prefs.set(svc, "cars").contains(t.getAddress());
         generic = readGeneric(t);
         startScan();
         post();
@@ -322,6 +324,11 @@ final class BatteryMonitor {
         int one = ble && single >= 0 ? single : generic;
         boolean oneCh = ble && single >= 0 && chS;
 
+        if (car && !split && one < 0) {
+            postCar();
+            return;
+        }
+
         String text;
         if (split) {
             text = "L " + pct(left, chL) + " · P " + pct(right, chR) + (kase >= 0 ? " · Etui " + pct(kase, chC) : "");
@@ -330,11 +337,11 @@ final class BatteryMonitor {
         } else {
             text = "Słuchawki nie podają baterii";
         }
-        summary = targetName + ": " + text;
+        summary = "🔋 " + targetName + ": " + text;
 
-        lowBatteryWarning(split, one);
+        if (!car) lowBatteryWarning(split, one);
 
-        String key = targetName + "|" + text;
+        String key = car + "|" + targetName + "|" + text;
         if (key.equals(lastKey)) return;
         lastKey = key;
 
@@ -345,9 +352,10 @@ final class BatteryMonitor {
             boolean showCase = ble && kase >= 0;
             cell(rv, R.id.cell_l, R.id.val_l, R.id.bar_l, isBig ? "" : "L ", left, chL, split);
             cell(rv, R.id.cell_r, R.id.val_r, R.id.bar_r, isBig ? "" : "P ", right, chR, split);
-            cell(rv, R.id.cell_s, R.id.val_s, R.id.bar_s, isBig ? "" : "🎧 ", one, oneCh, !split);
+            cell(rv, R.id.cell_s, R.id.val_s, R.id.bar_s, isBig || car ? "" : "🎧 ", one, oneCh, !split);
             cell(rv, R.id.cell_c, R.id.val_c, R.id.bar_c, isBig ? "" : "Etui ", kase, chC, showCase);
         }
+        big.setTextViewText(R.id.label_s, car ? "Bateria" : "Słuchawki");
         big.setTextViewText(R.id.title, targetName);
         String src = ble ? bleSource : (generic >= 0 ? "Bluetooth" : "brak danych o baterii");
         big.setTextViewText(R.id.footer, "Źródło: " + src + " · "
@@ -356,7 +364,7 @@ final class BatteryMonitor {
         PendingIntent open = PendingIntent.getActivity(svc, 0, new Intent(svc, MainActivity.class),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n = new Notification.Builder(svc, CHANNEL)
-                .setSmallIcon(R.drawable.ic_headphones)
+                .setSmallIcon(car ? R.drawable.ic_car : R.drawable.ic_headphones)
                 .setContentTitle(targetName)
                 .setContentText(text)
                 .setStyle(new Notification.DecoratedCustomViewStyle())
@@ -371,6 +379,47 @@ final class BatteryMonitor {
                 .setColor(0xFF2A2A2A)
                 .build();
         try { nm.notify(NOTIF_ID, n); } catch (Exception ignored) { }
+    }
+
+    /** A device marked as car (radio, hands-free kit) reports no battery: show the car profile instead. */
+    private void postCar() {
+        boolean reading = Prefs.bool(svc, "enabled");
+        String text = reading ? "Tryb auto · czytam powiadomienia" : "Tryb auto · czytanie wyłączone";
+        String detail = carDetail(svc);
+        summary = "Tryb auto: " + detail;
+
+        String key = "car|" + targetName + "|" + text + "|" + detail;
+        if (key.equals(lastKey)) return;
+        lastKey = key;
+
+        PendingIntent open = PendingIntent.getActivity(svc, 0, new Intent(svc, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification n = new Notification.Builder(svc, CHANNEL)
+                .setSmallIcon(R.drawable.ic_car)
+                .setContentTitle(targetName)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text + "\n" + detail))
+                .setContentIntent(open)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_STATUS)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setColor(0xFF2A2A2A)
+                .build();
+        try { nm.notify(NOTIF_ID, n); } catch (Exception ignored) { }
+    }
+
+    /** Car profile in one line, e.g. "tylko kto pisze · szybkość 1,00× · głośność 100%". */
+    static String carDetail(Context c) {
+        String content;
+        switch (Prefs.str(c, "car_content")) {
+            case "sender": content = "tylko kto pisze"; break;
+            case "app": content = "tylko nazwa aplikacji"; break;
+            default: content = "kto pisze + wiadomość";
+        }
+        return content + " · szybkość " + String.format(Locale.getDefault(), "%.2f×", Prefs.integer(c, "car_rate") / 100f)
+                + " · głośność " + Prefs.integer(c, "car_volume") + "%";
     }
 
     private static void cell(RemoteViews rv, int cellId, int valId, int barId, String prefix,

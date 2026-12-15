@@ -345,13 +345,16 @@ public class MainActivity extends Activity {
         else {
             String dev = ReaderService.activeDevice(this);
             if (dev == null) bt = "";
-            else if (dev.isEmpty()) bt = "○ Wybrane słuchawki niepołączone – nie czytam";
-            else bt = "● Połączono: " + dev + " – czytam";
+            else if (dev.isEmpty()) bt = "○ Wybrane urządzenia niepołączone – nie czytam";
+            else {
+                boolean car = s != null && s.bt() != null && s.bt().carConnected(this);
+                bt = "● Połączono: " + dev + (car ? " (auto)" : "") + " – czytam";
+            }
         }
         btState.setText(bt);
         String bat = BatteryMonitor.summary;
         batteryState.setVisibility(bat.isEmpty() ? View.GONE : View.VISIBLE);
-        batteryState.setText("🔋 " + bat);
+        batteryState.setText(bat);
 
         String mode = Prefs.str(this, "appMode");
         if ("white".equals(mode)) appsSummary.setText("Tylko zaznaczone: " + Prefs.set(this, "white").size() + " aplikacji");

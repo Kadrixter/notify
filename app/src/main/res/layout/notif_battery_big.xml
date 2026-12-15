@@ -107,6 +107,7 @@
             android:orientation="vertical"
             android:paddingEnd="12dp">
             <TextView
+                android:id="@+id/label_s"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Słuchawki"

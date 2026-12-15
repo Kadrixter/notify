@@ -103,7 +103,8 @@ public class ReaderService extends NotificationListenerService
 
     @Override
     public void onSharedPreferenceChanged(SharedPreferences sp, String key) {
-        if ("batteryNotif".equals(key) || "devices".equals(key)) {
+        if ("batteryNotif".equals(key) || "devices".equals(key) || "cars".equals(key) || "enabled".equals(key)
+                || "car_content".equals(key) || "car_rate".equals(key) || "car_volume".equals(key)) {
             if (battery != null) battery.refresh();
         } else if ("engine".equals(key)) initTts();
         else if (ttsReady && ("voice".equals(key) || "rate".equals(key) || "pitch".equals(key))) {
